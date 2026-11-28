@@ -85,6 +85,50 @@ new (function () {
     return allowNull && (w == null || h == null) ? null : new Size(w, h)
   }
 
+  // Maps a viewBox rectangle onto an element's viewport through its
+  // preserveAspectRatio setting, as SVG does for nested <svg> and <symbol>
+  // elements: https://www.w3.org/TR/SVG/coords.html#PreserveAspectRatioAttribute
+  // Without a viewport size, the viewBox coordinates are only shifted to
+  // the viewport's origin.
+  function getViewBoxMatrix(node, rect, size) {
+    const rectSize = rect.getSize()
+    // An optional 'defer' prefix is ignored, and any value that can't be
+    // parsed falls back to SVG's default 'xMidYMid meet':
+    const match = /(none|x(Min|Mid|Max)Y(Min|Mid|Max))(\s+(meet|slice))?/.exec(
+      getValue(node, 'preserveAspectRatio', true) || ''
+    )
+    const align = (match && match[1]) || 'xMidYMid'
+    const xAlign = (match && match[2]) || 'Mid'
+    const yAlign = (match && match[3]) || 'Mid'
+    const meetOrSlice = (match && match[5]) || 'meet'
+    // 'none' stretches the viewBox non-uniformly to fill the viewport, and
+    // without a size there is nothing to scale to:
+    if (!size || align === 'none') {
+      return new Matrix()
+        .translate(getPoint(node, 'x', 'y', false, false, 0, 0))
+        .scale(size ? size.divide(rectSize) : 1)
+        .translate(rect.getPoint().negate())
+    }
+    // All other alignments use a uniform scale, fitted into the viewport
+    // with 'meet' or over it with 'slice', and align the fitted content
+    // according to the Min / Mid / Max factors:
+    const scale = size.divide(rectSize)
+    const factors = { Min: 0, Mid: 0.5, Max: 1 }
+    const factor =
+      meetOrSlice === 'slice'
+        ? Math.max(scale.width, scale.height)
+        : Math.min(scale.width, scale.height)
+    const offset = size
+      .subtract(rectSize.multiply(factor))
+      .multiply([factors[xAlign], factors[yAlign]])
+    return new Matrix()
+      .translate(
+        getPoint(node, 'x', 'y', false, false, 0, 0).add(offset)
+      )
+      .scale(factor)
+      .translate(rect.getPoint().negate())
+  }
+
   // Converts a string attribute value to the specified type
   function convertValue(value, type, lookup, options) {
     return value === 'none'
@@ -803,11 +847,10 @@ new (function () {
 
         if (item instanceof Group) {
           // This is either a top-level svg node, or the container for a
-          // symbol.
-          const scale = size ? size.divide(rect.getSize()) : 1
-          matrix = new Matrix()
-            .scale(scale)
-            .translate(rect.getPoint().negate())
+          // symbol. Map the viewBox onto the viewport described by the
+          // element's x, y, width and height, honoring its
+          // preserveAspectRatio setting instead of stretching it:
+          matrix = getViewBoxMatrix(node, rect, size)
           group = item
         } else if (item instanceof SymbolDefinition) {
           // The symbol is wrapping a group. Note that viewBox was already
